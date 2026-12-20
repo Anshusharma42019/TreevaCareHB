@@ -7,6 +7,7 @@ import ApiError from "./utils/ApiError.js";
 import routes from "./routes/index.js";
 import { shipmaxxWebhook, runCronSyncWebhook } from "./modules/shipmaxx/shipmaxx.controller.js";
 import { cacheInvalidatorMiddleware } from "./middleware/cache.js";
+import { cache } from "./utils/cache.js";
 import interaktController from "./modules/interakt/interakt.controller.js";
 
 const app = express();
@@ -88,13 +89,40 @@ app.use("/api/v1", routes);
 
 // Pincode proxy — avoids CORS/referrer issues with external API
 app.get("/api/v1/pincode/:pin", async (req, res) => {
-  try {
-    const response = await fetch(`http://www.postalpincode.in/api/pincode/${req.params.pin}`);
-    const data = await response.json();
-    res.json(data);
-  } catch {
-    res.status(502).json({ error: "Failed to fetch pincode data" });
+  const pin = String(req.params.pin || "").trim();
+  if (!/^\d{6}$/.test(pin)) {
+    return res.status(400).json({ error: "Invalid pincode. Must be 6 digits." });
   }
+
+  const cacheKey = `pincode:${pin}`;
+  const cached = cache.get(cacheKey);
+  if (cached) {
+    return res.json(cached);
+  }
+
+  const endpoints = [
+    `https://api.postalpincode.in/pincode/${pin}`,
+    `http://www.postalpincode.in/api/pincode/${pin}`,
+  ];
+
+  for (const url of endpoints) {
+    try {
+      const response = await fetch(url, {
+        headers: { "User-Agent": "Treeva-CRM/1.0", Accept: "application/json" },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) continue;
+      const data = await response.json();
+      if (Array.isArray(data) && data[0]?.Status === "Success") {
+        cache.set(cacheKey, data, 86400); // Cache valid pincodes for 24h
+      }
+      return res.json(data);
+    } catch {
+      // Try next endpoint
+    }
+  }
+
+  return res.status(502).json({ error: "Failed to fetch pincode data" });
 });
 
 // send back a 404 error for any unknown api request
