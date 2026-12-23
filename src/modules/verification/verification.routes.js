@@ -664,7 +664,16 @@ router.patch('/:id', auth('admin', 'manager', 'sales', 'support'), departmentFil
     const recordBefore = await Verification.findById(req.params.id);
     if (!recordBefore) return res.status(404).json({ message: 'Not found' });
 
-    const { status, onHoldUntil, onHoldReason, assignedTo: incomingAssignedTo, ...taskFields } = req.body;
+    const { status, onHoldUntil, onHoldReason, assignedTo: incomingAssignedTo, ...rawTaskFields } = req.body;
+    const taskFields = { ...rawTaskFields };
+    for (const numField of ['age', 'weight', 'height', 'price']) {
+      if (taskFields[numField] === '') taskFields[numField] = null;
+      else if (taskFields[numField] !== undefined && taskFields[numField] !== null) {
+        const parsed = Number(taskFields[numField]);
+        if (!Number.isNaN(parsed)) taskFields[numField] = parsed;
+      }
+    }
+    if (taskFields.reminderAt === '') taskFields.reminderAt = null;
     const update = { ...taskFields };
 
     // assignedTo: only admin can explicitly change it (via assign modal).
@@ -697,9 +706,17 @@ router.patch('/:id', auth('admin', 'manager', 'sales', 'support'), departmentFil
       update,
       { returnDocument: 'after' }
     )
-      .populate('assignedTo', 'name email')
+      .populate('assignedTo', 'name email departments')
       .populate('verifiedBy', 'name email')
-      .populate('lead', 'name phone status address houseNo cityVillage cityVillageType postOffice landmark district state pincode problem createdBy assignedTo pending_reorder_source gender occupation maritalStatus age weight problemDuration prescribedMedicines');
+      .populate('lead', 'name phone status address houseNo cityVillage cityVillageType postOffice landmark district state pincode problem createdBy assignedTo pending_reorder_source gender occupation maritalStatus age weight problemDuration prescribedMedicines price revenue')
+      .populate({
+        path: 'task',
+        select: 'department createdBy assignedTo price problem age weight height gender occupation maritalStatus otherProblems problemDuration houseNo cityVillage cityVillageType postOffice district landmark pincode state',
+        populate: [
+          { path: 'createdBy', select: 'name role' },
+          { path: 'assignedTo', select: 'name role' }
+        ]
+      });
     if (!record) return res.status(404).json({ message: 'Not found' });
 
     if (record.lead) {
