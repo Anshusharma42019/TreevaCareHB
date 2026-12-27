@@ -165,7 +165,7 @@ const searchByPhone = catchAsync(async (req, res) => {
         ...phoneFilter,
         isDeleted: { $ne: true },
       })
-        .select('name phone age weight gender maritalStatus occupation problem problemDuration assignedTo createdBy createdAt department')
+        .select('name phone age weight gender maritalStatus occupation problem problemDuration assignedTo createdBy createdAt department prescribedMedicines')
         .populate('assignedTo', 'name email')
         .populate('createdBy', 'name')
         .sort({ createdAt: -1 })

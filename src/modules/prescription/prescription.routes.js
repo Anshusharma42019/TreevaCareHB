@@ -8,19 +8,26 @@ const router = express.Router();
 // GET /api/prescriptions/get-by-target?targetId=...&leadId=...&taskId=...&kitNumber=...
 router.get('/get-by-target', auth('admin', 'manager', 'sales', 'support', 'logistics', 'doctor', 'staff'), async (req, res) => {
   try {
-    const { targetId, leadId, taskId, appointmentId, phone, kitNumber } = req.query;
+    const { targetId, leadId, taskId, appointmentId, orderId, phone, kitNumber } = req.query;
     const matchCriteria = [];
-    if (targetId) matchCriteria.push({ targetId: String(targetId) });
+    if (targetId) {
+      matchCriteria.push({ targetId: String(targetId) });
+      matchCriteria.push({ orderId: String(targetId) });
+    }
+    if (orderId) {
+      matchCriteria.push({ orderId: String(orderId) });
+      matchCriteria.push({ targetId: String(orderId) });
+    }
     if (leadId && mongoose.Types.ObjectId.isValid(leadId)) matchCriteria.push({ lead: leadId });
     if (taskId && mongoose.Types.ObjectId.isValid(taskId)) matchCriteria.push({ task: taskId });
     if (appointmentId && mongoose.Types.ObjectId.isValid(appointmentId)) matchCriteria.push({ appointment: appointmentId });
     if (targetId && mongoose.Types.ObjectId.isValid(targetId)) matchCriteria.push({ _id: targetId });
+
+    let cleanPhone = '';
     if (phone) {
-      const cleanPhone = String(phone).replace(/\D/g, '').slice(-10);
+      cleanPhone = String(phone).replace(/\D/g, '').slice(-10);
       if (cleanPhone) {
-        matchCriteria.push({
-          phone: { $in: [cleanPhone, `+91${cleanPhone}`, `91${cleanPhone}`, `0${cleanPhone}`] }
-        });
+        matchCriteria.push({ phone: { $regex: cleanPhone, $options: 'i' } });
       }
     }
 
@@ -28,9 +35,56 @@ router.get('/get-by-target', auth('admin', 'manager', 'sales', 'support', 'logis
       return res.status(400).json({ status: 400, message: 'Missing targetId or leadId parameter' });
     }
 
-    const rawPrescriptions = await Prescription.find({ $or: matchCriteria })
+    let rawPrescriptions = await Prescription.find({ $or: matchCriteria })
       .sort({ kitNumber: 1, createdAt: 1 })
       .lean();
+
+    // Fallback 1: If no prescription matched directly, look up Lead IDs by phone and search prescriptions by lead
+    if ((!rawPrescriptions || rawPrescriptions.length === 0) && cleanPhone) {
+      const Lead = (await import('../lead/lead.model.js')).default;
+      const matchingLeads = await Lead.find({
+        phone: { $regex: cleanPhone, $options: 'i' },
+        isDeleted: { $ne: true },
+      }).select('_id prescribedMedicines age weight gender maritalStatus occupation problem problemDuration').lean();
+
+      if (matchingLeads.length > 0) {
+        const leadIds = matchingLeads.map((l) => l._id);
+        rawPrescriptions = await Prescription.find({ lead: { $in: leadIds } })
+          .sort({ kitNumber: 1, createdAt: 1 })
+          .lean();
+
+        // Fallback 2: If still no Prescription doc exists, check legacy prescribedMedicines on Lead / Verification
+        if (!rawPrescriptions || rawPrescriptions.length === 0) {
+          let legacySource = matchingLeads.find((l) => Array.isArray(l.prescribedMedicines) && l.prescribedMedicines.length > 0);
+          if (!legacySource) {
+            const Verification = (await import('../verification/verification.model.js')).default;
+            legacySource = await Verification.findOne({
+              lead: { $in: leadIds },
+              'prescribedMedicines.0': { $exists: true },
+              isDeleted: { $ne: true },
+            }).sort({ createdAt: -1 }).lean();
+          }
+          if (legacySource && Array.isArray(legacySource.prescribedMedicines) && legacySource.prescribedMedicines.length > 0) {
+            rawPrescriptions = [{
+              _id: null,
+              kitNumber: 1,
+              kitName: 'Kit 1',
+              lead: legacySource.lead || legacySource._id,
+              phone: cleanPhone,
+              age: legacySource.age,
+              weight: legacySource.weight,
+              gender: legacySource.gender,
+              maritalStatus: legacySource.maritalStatus,
+              occupation: legacySource.occupation,
+              problem: legacySource.problem,
+              problemDuration: legacySource.problemDuration,
+              prescribedMedicines: legacySource.prescribedMedicines,
+              createdAt: legacySource.createdAt,
+            }];
+          }
+        }
+      }
+    }
 
     if (!rawPrescriptions || rawPrescriptions.length === 0) {
       return res.json({ status: 200, data: null, allKits: [], totalKits: 0 });

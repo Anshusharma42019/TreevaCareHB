@@ -927,6 +927,61 @@ router.patch('/:id', auth('admin', 'manager', 'sales', 'support'), departmentFil
   }
 });
 
+router.post('/:id/notes', auth('admin', 'manager', 'sales', 'support'), departmentFilter, requireCheckedIn, async (req, res) => {
+  try {
+    const text = String(req.body?.text || '').trim();
+    if (!text) {
+      return res.status(400).json({ status: 400, message: 'Comment text is required' });
+    }
+
+    const User = (await import('../user/user.model.js')).default;
+    const Lead = (await import('../lead/lead.model.js')).default;
+    const Task = (await import('../task/task.model.js')).default;
+
+    const actor = await User.findById(req.user._id).select('name').lean();
+    const noteEntry = {
+      text,
+      source: 'verification',
+      createdBy: req.user._id,
+      createdByName: actor?.name || 'Staff',
+      createdAt: new Date(),
+    };
+
+    const record = await Verification.findByIdAndUpdate(
+      req.params.id,
+      { $push: { notes: noteEntry } },
+      { returnDocument: 'after' }
+    ).lean();
+
+    if (record) {
+      if (record.task) {
+        await Task.findByIdAndUpdate(record.task, { $push: { notes: { text, createdAt: noteEntry.createdAt } } }).catch(() => {});
+      }
+      if (record.lead) {
+        await Lead.findByIdAndUpdate(record.lead, {
+          $push: { notes: { text, createdBy: req.user._id, createdAt: noteEntry.createdAt, direction: 'outbound' } },
+        }).catch(() => {});
+      }
+      return res.json({ status: 200, data: record.notes || [] });
+    }
+
+    // Fallback for pipeline-only on-hold records (where _id is Lead _id)
+    const lead = await Lead.findByIdAndUpdate(
+      req.params.id,
+      { $push: { notes: { text, createdBy: req.user._id, createdAt: noteEntry.createdAt, direction: 'outbound' } } },
+      { returnDocument: 'after' }
+    ).lean();
+
+    if (!lead) {
+      return res.status(404).json({ status: 404, message: 'Verification record not found' });
+    }
+
+    return res.json({ status: 200, data: lead.notes || [] });
+  } catch (e) {
+    res.status(500).json({ status: 500, message: e.message });
+  }
+});
+
 router.delete('/:id', auth('admin', 'manager', 'sales', 'support'), departmentFilter, requireCheckedIn, async (req, res) => {
   try {
     const Lead = (await import('../lead/lead.model.js')).default;

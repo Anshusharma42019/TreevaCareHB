@@ -17,7 +17,15 @@ const verificationSchema = new mongoose.Schema(
     pincode: { type: String },
     state: { type: String },
     address: { type: String },
-    notes: [{ text: String, createdAt: { type: Date, default: Date.now } }],
+    notes: [
+      {
+        text: { type: String, required: true },
+        source: { type: String },
+        createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        createdByName: { type: String },
+        createdAt: { type: Date, default: Date.now },
+      },
+    ],
     description: { type: String },
     reminderAt: { type: Date },
     problem: { type: String },
